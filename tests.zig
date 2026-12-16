@@ -8,7 +8,7 @@ fn atom(n: Ast.Node.Index) ![]const u8 {
 }
 test "Boolean precedence and a rejected atomic call" {
     const a = std.testing.allocator;
-    tree = try Ast.parse(a, "const x = a and (b or c); const y = call();", .{});
+    tree = try Ast.parse(a, "const x = a and (b or c); const y = call(); const z = a or b and c;", .{});
     defer tree.deinit(a);
     try std.testing.expectEqual(0, tree.errors.len);
     const decls = tree.rootDecls();
@@ -18,5 +18,7 @@ test "Boolean precedence and a rejected atomic call" {
     defer arena.deinit();
     const term = try predicate(arena.allocator(), &tree, x, atom);
     try std.testing.expectEqualStrings("(a && (b || c))", term);
+    const z = tree.fullVarDecl(decls[2]).?.ast.init_node.unwrap().?;
+    try std.testing.expectEqualStrings("(a || (b && c))", try predicate(arena.allocator(), &tree, z, atom));
     try std.testing.expectError(error.UnknownAtom, predicate(arena.allocator(), &tree, y, atom));
 }

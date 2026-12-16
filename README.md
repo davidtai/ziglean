@@ -19,3 +19,15 @@ zig run inventory.zig -- root.zig
 The optional inventory command emits a tab-separated path, start byte,
 exclusive end byte and node tag for each parsed non-root node. Supply
 paths without tabs or newlines. The inventory is independent of proof selection.
+
+## Test coverage
+
+Run `zig test tests.zig` and `ruby coverage.rb` with Zig 0.17.1 and Ruby.
+The second command fails below 95% for each measured Zig source. It
+instruments emitted Debug LLVM instructions using their source locations,
+links a temporary line recorder and runs the resulting program. It needs
+no debugger permissions. This is a line metric for the instantiated code
+in the fixture. It excludes test drivers, non-Zig files and code the compiler
+does not emit. It cannot establish branch, input-space or proof coverage.
+The instrumenter is specific to the pinned compiler's textual IR.
+The inventory CLI is exercised with valid and invalid source fixtures.
