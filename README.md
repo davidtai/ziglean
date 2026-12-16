@@ -1,9 +1,32 @@
-# ziglean
+# ZigLean
 
-A Zig 0.17.1 library for lowering Boolean expressions from the compiler's
-`std.zig.Ast` into Lean 4 terms. The caller chooses the specification of
-atomic predicates. The library preserves grouping and the order of `and`
-and `or`. It does not model side effects or prove correspondence to a binary.
+ZigLean is a Zig 0.17.1 library that selects declarations and lowers grouped
+arithmetic and Boolean expressions from Zig syntax trees into Lean 4 terms.
+Use it to extract a function's computation or review a guard against a contract.
+
+## Choose a frontend
+
+[ZigLean](https://github.com/davidtai/ziglean) parses Zig source with
+`std.zig.Ast`, selects functions and bindings, validates calls and
+extracts return expressions and guards. [MetaLean](https://github.com/davidtai/metalean)
+runs the Metal compiler, normalizes Clang JSON, and matches declarations,
+assignments, casts and reductions. Both lower Boolean composition and
+ordered arithmetic. A consumer supplies the leaf and conversion policy.
+
+For example, both frontends lower the grouped source expression
+
+```text
+(a + b) * (c - d) / e
+```
+
+to the same Lean term when each variable maps to its own name.
+
+```lean
+(op.div (op.mul (op.add a b) (op.sub c d)) e)
+```
+
+The grouping describes the source tree. Rounding, contraction, side effects
+and equivalence to machine code require separate justification.
 
 Import `root.zig` and call `try ziglean.predicate(arena, &tree, node, atom)`.
 The atom callback takes an AST node index and returns a Lean term or an
