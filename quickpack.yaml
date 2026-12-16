@@ -1,0 +1,9 @@
+package:
+  name: ziglean
+  version: 0.1.0
+  kind: lib
+  description: AST frontend and Lean term generator
+scripts:
+  test: zig test tests.zig
+  coverage: ruby coverage.rb
+  quicksilver: zig run quicksilver.zig --
