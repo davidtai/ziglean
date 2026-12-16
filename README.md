@@ -31,3 +31,25 @@ in the fixture. It excludes test drivers, non-Zig files and code the compiler
 does not emit. It cannot establish branch, input-space or proof coverage.
 The instrumenter is specific to the pinned compiler's textual IR.
 The inventory CLI is exercised with valid and invalid source fixtures.
+
+## Declaration and expression API
+
+Use an arena for a complete extraction. `parse(a, sentinelSource)` rejects
+syntax errors. Keep the source alive while using the tree. Use
+`function(&tree, name)` for a unique declaration or
+`singleReturn(&tree, name)` for its sole returned expression. Extra
+statements, missing return values and duplicate declarations are errors.
+`initializer(&tree, scope, binding)` requires a unique local declaration.
+
+`arithmetic(a, &tree, n, atom)` recurses on grouped ordinary +, -, * and /
+and emits applications of op.add, op.sub, op.mul and op.div. Wrapping
+and saturating binary variants fail. The callback must validate all other
+nodes, including calls. For explicit conversions use
+`unaryArgument(a, &tree, n, "module.convert")` and recurse on the result.
+The helper validates the call, arity and token spelling, without inferring
+the meaning of the conversion. Give recursive callbacks an explicit error set.
+
+`emitGuards` emits Boolean definitions for braced true returns in a
+reviewed traversal. Pass its condition nodes to `skeleton` and compare
+the token string against a reviewed template to reject control flow
+outside those holes. `emitNumbers` emits a named list of u32 literals.
