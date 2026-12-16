@@ -76,3 +76,7 @@ the meaning of the conversion. Give recursive callbacks an explicit error set.
 reviewed traversal. Pass its condition nodes to `skeleton` and compare
 the token string against a reviewed template to reject control flow
 outside those holes. `emitNumbers` emits a named list of u32 literals.
+
+Require `category.rb` to call `ZigLean.category(kind, op)` on inventory
+rows. Calls return `call` for consumer refinement. Ignored nodes return
+nil and unfamiliar tags return `unknown`. Run `ruby test-category.rb`.
