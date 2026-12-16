@@ -28,32 +28,38 @@ to the same Lean term when each variable maps to its own name.
 The grouping describes the source tree. Rounding, contraction, side effects
 and equivalence to machine code require separate justification.
 
-Import `root.zig` and call `try ziglean.predicate(arena, &tree, node, atom)`.
-The atom callback takes an AST node index and returns a Lean term or an
-error. Reject unsupported leaves and never splice untrusted text into Lean.
-Use an arena for intermediate terms. See [tests.zig](tests.zig) for a
-working adapter and a rejected function call.
+## Extract a return expression
 
-```sh
-zig test tests.zig
-zig run inventory.zig -- root.zig
+Save this as `example.zig` beside [root.zig](root.zig) and run
+`zig test example.zig` with Zig 0.17.1. This example needs no Lean
+installation or consumer checkout.
+
+```zig
+const std = @import("std");
+const z = @import("root.zig");
+
+var tree: std.zig.Ast = undefined;
+fn atom(n: z.Id) ![]const u8 {
+    if (tree.nodeTag(n) != .identifier) return error.UnknownAtom;
+    const id = tree.getNodeSource(n);
+    if (std.mem.eql(u8, id, "x")) return "x";
+    if (std.mem.eql(u8, id, "y")) return "y";
+    return error.UnknownAtom;
+}
+
+test "preserve operand order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    tree = try z.parse(a, "fn diff(x: f32, y: f32) f32 { return x - y; }");
+    const n = try z.singleReturn(&tree, "diff");
+    try std.testing.expectEqualStrings("(op.sub x y)", try z.arithmetic(a, &tree, n, atom));
+}
 ```
 
-The optional inventory command emits a tab-separated path, start byte,
-exclusive end byte and node tag for each parsed non-root node. Supply
-paths without tabs or newlines. The inventory is independent of proof selection.
-
-## Test coverage
-
-Run `zig test tests.zig` and `ruby coverage.rb` with Zig 0.17.1 and Ruby.
-The second command fails below 95% for each measured Zig source. It
-instruments emitted Debug LLVM instructions using their source locations,
-links a temporary line recorder and runs the resulting program. It needs
-no debugger permissions. This is a line metric for the instantiated code
-in the fixture. It excludes test drivers, non-Zig files and code the compiler
-does not emit. It cannot establish branch, input-space or proof coverage.
-The instrumenter is specific to the pinned compiler's textual IR.
-The inventory CLI is exercised with valid and invalid source fixtures.
+The callback uses a single tree for this test. Keep the callback and
+tree paired for the duration of extraction. Parsing checks syntax only.
+It does not resolve identifiers, infer types or establish purity.
 
 ## Declaration and expression API
 
@@ -77,6 +83,42 @@ reviewed traversal. Pass its condition nodes to `skeleton` and compare
 the token string against a reviewed template to reject control flow
 outside those holes. `emitNumbers` emits a named list of u32 literals.
 
+Use `predicate(a, &tree, n, atom)` for groups, `and` and `or`. Comparisons,
+negation and other nodes reach the callback. Reject unsupported nodes
+there rather than copying source text into Lean. See [tests.zig](tests.zig)
+for nested guards, ambiguous declarations and rejected calls.
+
+## A cross-language proof
+
+In [Quicksilver’s pinned RMSNorm example](https://github.com/quicksilver-ai/quicksilver/blob/b7abd96319aa35040b9acaef693778816994d37e/packages/quicklean/QuicksilverProofs/MathOrder.lean#L98-L105),
+the consumer maps a Zig BF16 round trip and a Metal conversion to the same
+abstract operator `op.T`. The [generated definitions](https://github.com/quicksilver-ai/quicksilver/blob/b7abd96319aa35040b9acaef693778816994d37e/packages/quicklean/QuicksilverProofs/GeneratedMathOrder.lean)
+all reduce to `op.mul w (op.T (op.mul x inv))` after argument binding.
+The theorem `rms_order` compares scalar and vector Metal scaling to the
+Zig reference and checks an independent scalar formula. Moving the
+conversion outside the final multiply changes the term. Lean checks this
+ordering with abstract operations. GPU arithmetic and the choice of
+bindings need separate validation.
+
+## Inventory
+
+Run `zig run inventory.zig -- root.zig` to inspect the library itself.
+The optional inventory command emits a tab-separated path, start byte,
+exclusive end byte and node tag for each parsed non-root node. Supply
+paths without tabs or newlines. The inventory is independent of proof selection.
+
 Require `category.rb` to call `ZigLean.category(kind, op)` on inventory
 rows. Calls return `call` for consumer refinement. Ignored nodes return
 nil and unfamiliar tags return `unknown`. Run `ruby test-category.rb`.
+
+## Test coverage
+
+Run `zig test tests.zig` and `ruby coverage.rb` with Zig 0.17.1 and Ruby.
+The second command fails below 95% for each measured Zig source. It
+instruments emitted Debug LLVM instructions using their source locations,
+links a temporary line recorder and runs the resulting program. It needs
+no debugger permissions. This is a line metric for the instantiated code
+in the fixture. It excludes test drivers, non-Zig files and code the compiler
+does not emit. It cannot establish branch, input-space or proof coverage.
+The instrumenter is specific to the pinned compiler's textual IR.
+The inventory CLI is exercised with valid and invalid source fixtures.
