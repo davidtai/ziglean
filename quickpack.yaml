@@ -3,8 +3,10 @@ package:
   version: 0.1.0
   kind: lib
   license: Apache-2.0
-  description: AST frontend and Lean term generator
+  description: Generic Zig AST frontend and Lean term generator
 scripts:
-  test: zig test tests.zig
+  test: zig test tests.zig && ruby test-category.rb
   coverage: ruby coverage.rb
-  quicksilver: zig run quicksilver.zig --
+  extract: zig run extract.zig --
+  inventory: zig run inventory.zig --
+  mutate: bash mutate.sh

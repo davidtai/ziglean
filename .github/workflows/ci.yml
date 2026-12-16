@@ -28,7 +28,8 @@ jobs:
           curl -fsSL https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz -o zig.tar.xz
           tar -xf zig.tar.xz
           echo "$PWD/zig-aarch64-macos-0.17.1" >> "$GITHUB_PATH"
-      - run: zig build-exe quicksilver.zig -fno-emit-bin
+      - run: zig build-exe extract.zig -fno-emit-bin
+      - run: zig build-exe inventory.zig -fno-emit-bin
       - run: zig test tests.zig
       - run: ruby coverage.rb
       - run: ruby test-category.rb
