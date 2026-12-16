@@ -1,0 +1,32 @@
+name: Frontend tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    uses: ./.github/workflows/darkbloom-route.yml
+    permissions: {}
+    with:
+      lanes: |
+        test macos_arm64 macos-15
+
+  test:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.routes)['test'] }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Zig 0.17.1
+        run: |
+          curl -fsSL https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz -o zig.tar.xz
+          tar -xf zig.tar.xz
+          echo "$PWD/zig-aarch64-macos-0.17.1" >> "$GITHUB_PATH"
+      - run: zig test tests.zig
+      - run: ruby coverage.rb
