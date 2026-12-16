@@ -67,6 +67,21 @@ Dir.mktmpdir do |d|
     end
     if source == 'root.zig'
       check.call([],true)
+    elsif source == 'quicksilver.zig'
+      host = 'fixtures/host.zig'
+      ref = 'fixtures/reference.zig'
+      check.call([host,d,ref],true)
+      abort 'missing ordered cast' unless File.read("#{d}/Host.lean").include?('(op.mul w (op.T (op.mul x inv)))')
+      abort 'missing guard' unless File.read("#{d}/GeneratedAlias.lean").include?('def pair')
+      check.call([host,d,'--zean'],true)
+      abort 'missing export' unless File.read("#{d}/pilot.zig").include?('export fn supportsFullNax')
+      invalid = "#{d}/invalid.zig"
+      File.write(invalid,File.read(host).sub('i + 1..','i + 2..'))
+      _,err = check.call([invalid,d,ref],false)
+      abort 'accepted changed traversal' unless err.include?('unreviewed replay traversal')
+      File.write(invalid,File.read(ref).sub('x * inv','x * other'))
+      _,err = check.call([host,d,invalid],false)
+      abort 'accepted unknown input' unless err.include?('UnknownRmsInput')
     else
       file = "#{d}/fixture.zig"
       File.write(file, 'const x = a and b;')
