@@ -7,3 +7,6 @@ require_relative 'category'
 }.each do |kind, expected|
   abort kind unless ZigLean.category(kind, nil) == expected
 end
+require_relative 'quicksilver'
+abort unless ZigLean.source_path('mlx.zig').end_with?(ZigLean::EXTENSION)
+abort unless ZigLean.classify('builtin_call', nil, 'checkedCast(x)') == 'cast'

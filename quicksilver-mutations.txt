@@ -1,0 +1,5 @@
+host|wi or self.input_is_write.items[j]|wi and self.input_is_write.items[j]|pair_correct
+host|bi == eb and cap_ext|bi == eb or cap_ext|ext_correct
+host|bi == rb_buf and cap_ext|bi == rb_buf or cap_ext|kept_correct
+reference|w * types.bf16ToF32(types.f32ToBf16(x * inv))|types.bf16ToF32(types.f32ToBf16(w * (x * inv)))|rms_order
+reference|types.f32ToBf16(x * inv)|types.f32ToBf16(inv * x)|rms_order
