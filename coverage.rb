@@ -181,6 +181,30 @@ Dir.mktmpdir do |d|
       File.write(invalid, File.read(ref_src).sub('conv.toF32(conv.toF16(x * inv))', 'unknownCall(x * inv)'))
       _, err = check.call([spec_path, d, "main=#{main_src}", "ref=#{invalid}"], false)
       abort 'accepted unknown call' unless err.include?('UnsupportedAtom')
+    elsif source == 'inspect.zig'
+      abi_src = "#{d}/abi.zig"
+      File.write(abi_src, <<~'ZIG')
+        pub fn demo_add(res: *Arr, a: const_arr, b: ?*const u8) callconv(.c) c_int { return 0; }
+        export fn demo_free(a: Arr) callconv(.c) void {}
+        fn internal_helper(x: Arr) void { _ = demo_free(x); }
+        pub const exports = [_][]const u8{ "demo_add", "demo_free" };
+        test "calls \"quoted\"\nhelper" {
+            const x = m.demo_add(0, 0, 0);
+            internal_helper(x);
+        }
+      ZIG
+      out, = check.call(['--abi-fns', '--prefix', 'demo_', abi_src], true)
+      rows = out.lines.map { |l| JSON.parse(l) }
+      abort 'abi count' unless rows.size == 2
+      abort 'abi sig' unless rows[0]['sig'] == 'fn(*Arr, const_arr, ?*const u8) callconv(.c) c_int' && rows[0]['pub'] == true
+      abort 'abi export' unless rows[1]['export'] == true && rows[1]['callconv'] == 'c'
+      out, = check.call(['--string-list', abi_src, 'exports'], true)
+      abort 'string-list' unless out == "demo_add\ndemo_free\n"
+      out, = check.call(['--calls', '--prefix', 'demo_', abi_src], true)
+      crows = out.lines.map { |l| JSON.parse(l) }
+      trow = crows.find { |r| r['kind'] == 'test' }
+      abort 'transitive test calls' unless trow && trow['calls'] == ['demo_add', 'demo_free']
+      check.call(['--string-list', abi_src, 'missing'], false)
     else
       file = "#{d}/fixture.zig"
       File.write(file, 'const x = a and b;')

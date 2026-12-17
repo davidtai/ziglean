@@ -8,5 +8,6 @@ scripts:
   test: zig test tests.zig && ruby test-category.rb
   coverage: ruby coverage.rb
   extract: zig run extract.zig --
+  inspect: zig run inspect.zig --
   inventory: zig run inventory.zig --
   mutate: bash mutate.sh
