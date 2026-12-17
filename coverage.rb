@@ -73,12 +73,19 @@ Dir.mktmpdir do |d|
       ref_src = "#{d}/ref.zig"
       spec_path = "#{d}/spec.json"
       File.write(main_src, <<~ZIG)
+        inline fn ceilDiv(a: u32, b: u32) u32 {
+            return (a + b - 1) / b;
+        }
         fn checkGuard(a: bool, b: bool, c: bool) bool {
             for (0..4) |i| {
                 _ = i;
                 if (a and b) { return true; }
                 if (a) { if (c) { return true; } }
             }
+            return false;
+        }
+        fn elseGuard(a: bool, c: bool) bool {
+            if (a) { _ = c; } else { if (c) return true; }
             return false;
         }
         fn pickThreads(params: []const u32) u32 {
@@ -98,6 +105,10 @@ Dir.mktmpdir do |d|
             return w * conv.toF32(conv.toF16(x * inv));
         }
       ZIG
+      # Notes for the four VL-C1 rows (X01-X04). On the previous extractor
+      # each of the X03/X04 mutations succeeded silently, and the X01/X02
+      # mutations were only caught if the string skeleton matched. The new
+      # tests assert the fail-closed unverified() diagnostics below.
       spec = {
         lean_output: 'Out.lean',
         sites_output: 'Out.tsv',
@@ -116,8 +127,21 @@ Dir.mktmpdir do |d|
               { from: 'a', to: 'a' },
               { from: 'b', to: 'b' },
               { from: 'c', to: 'c' }
-            ],
-            skeleton: 'fncheckGuard(a:bool,b:bool,c:bool)bool{for(0..4)|i|{_=i;if(?){returntrue;}if(a){if(?){returntrue;}}}returnfalse;}'
+            ]
+          },
+          {
+            kind: 'guards',
+            unit: 'main',
+            function: 'elseGuard',
+            output: 'Else.lean',
+            header: "namespace Demo\n",
+            footer: "end Demo\n",
+            specs: ['negated (c'],
+            site_names: ['negated'],
+            atoms: [
+              { from: 'a', to: 'a' },
+              { from: 'c', to: 'c' }
+            ]
           },
           {
             kind: 'dispatch_ceil_mul',
@@ -147,7 +171,6 @@ Dir.mktmpdir do |d|
             function: 'weighted',
             name: 'scale',
             args: 'w x inv',
-            skeleton: 'pubfnweighted(w:f32,x:f32,inv:f32)f32{return?;}',
             leaves: [
               { from: 'w', to: 'w' },
               { from: 'x', to: 'x' },
@@ -167,20 +190,74 @@ Dir.mktmpdir do |d|
       abort 'missing shifts' unless out_lean.include?('def shifts : List Nat := [3, 5, 7]')
       abort 'missing scale' unless out_lean.include?('def scale (op : Arithmetic α) (w x inv : α) := (op.mul w (op.T (op.mul x inv)))')
       abort 'missing guard' unless File.read("#{d}/Guards.lean").include?('def first (a b : Bool) : Bool := (a && b)')
+      abort 'missing negated else guard' unless File.read("#{d}/Else.lean").include?('def negated (c : Bool) : Bool := ((!a) && c)')
       check.call(['--export-fn', main_src, 'sampleExport', "#{d}/pilot.zig"], true)
       abort 'missing export' unless File.read("#{d}/pilot.zig").include?('export fn sampleExport')
       _, err = check.call(['--export-fn', main_src, 'hiddenExport', "#{d}/pilot.zig"], false)
       abort 'accepted non-pub export' unless err.include?('expected public function')
+
+      # X01: unbraced guards are modelled and emitted; unmodeled branches fail closed.
+      unbraced = "#{d}/unbraced.zig"
+      File.write(unbraced, <<~ZIG)
+        fn unbracedGuard(a: bool, b: bool) bool {
+            if (a) return true;
+            if (!b) { return true; }
+            return false;
+        }
+      ZIG
+      unbraced_spec = {
+        lean_output: '',
+        steps: [{
+          kind: 'guards',
+          unit: 'main',
+          function: 'unbracedGuard',
+          output: 'Unbraced.lean',
+          specs: ['u1 (a', 'u2 (b'],
+          site_names: ['u1', 'u2'],
+          atoms: [{ from: 'a', to: 'a' }, { from: 'b', to: 'b' }]
+        }]
+      }
+      File.write("#{d}/unbraced.json", JSON.generate(unbraced_spec))
+      check.call(["#{d}/unbraced.json", d, "main=#{unbraced}"], true)
+      unbraced_lean = File.read("#{d}/Unbraced.lean")
+      abort 'missing unbraced guard' unless unbraced_lean.include?('def u1 (a : Bool) : Bool := a')
+      abort 'missing negated guard' unless unbraced_lean.include?('def u2 (b : Bool) : Bool := (!b)')
+      changed = "#{d}/unbraced_changed.zig"
+      File.write(changed, File.read(unbraced).sub('if (a) return true;', 'if (a) { return true; } else { _ = b; }'))
+      _, err = check.call(["#{d}/unbraced.json", d, "main=#{changed}"], false)
+      abort 'accepted unmodeled else branch' unless err.include?('unverified(')
+
+      # X02: extra control flow is rejected instead of pasted past a skeleton.
       invalid = "#{d}/invalid.zig"
       File.write(invalid, File.read(main_src).sub('0..4', '1..4'))
       _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
-      abort 'accepted changed skeleton' unless err.include?('unreviewed skeleton for checkGuard')
+      abort 'accepted changed loop range' unless err.include?('unverified(for_range, ')
+      File.write(invalid, File.read(main_src).sub('_ = i;', "_ = i;\n        continue;"))
+      _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
+      abort 'accepted inserted continue' unless err.include?('unverified(continue, ')
+
+      # X03: ceilDiv must actually implement ceiling division.
+      File.write(invalid, File.read(main_src).sub('return (a + b - 1) / b;', 'return a / b;'))
+      _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
+      abort 'accepted fake ceilDiv' unless err.include?('unverified(callee_body_mismatch, ')
+
+      # X04: mutable or mutated initializer bindings are rejected.
+      File.write(invalid, File.read(main_src).sub('const shifts = [_]u8{ 3, 5, 7 };', 'var shifts = [_]u8{ 3, 5, 7 };'))
+      _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
+      abort 'accepted var binding' unless err.include?('unverified(mutable_binding, ')
+      File.write(invalid, File.read(main_src).sub('const shifts = [_]u8{ 3, 5, 7 };', "const shifts = [_]u8{ 3, 5, 7 };\n    shifts[0] = 7;"))
+      _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
+      abort 'accepted mutated binding' unless err.include?('unverified(mutable_binding, ')
+      File.write(invalid, File.read(main_src).sub('const size = if (params[0] <= 256)', 'var size = if (params[0] <= 256)'))
+      _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
+      abort 'accepted var dispatch binding' unless err.include?('unverified(mutable_binding, ')
+
       File.write(invalid, File.read(ref_src).sub('x * inv', 'x * other'))
       _, err = check.call([spec_path, d, "main=#{main_src}", "ref=#{invalid}"], false)
-      abort 'accepted unknown leaf' unless err.include?('UnknownLeaf')
+      abort 'accepted unknown leaf' unless err.include?('unverified(identifier, ')
       File.write(invalid, File.read(ref_src).sub('conv.toF32(conv.toF16(x * inv))', 'unknownCall(x * inv)'))
       _, err = check.call([spec_path, d, "main=#{main_src}", "ref=#{invalid}"], false)
-      abort 'accepted unknown call' unless err.include?('UnsupportedAtom')
+      abort 'accepted unknown call' unless err.include?('unverified(call_one, ')
     elsif source == 'inspect.zig'
       abi_src = "#{d}/abi.zig"
       File.write(abi_src, <<~'ZIG')

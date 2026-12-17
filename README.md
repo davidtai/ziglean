@@ -7,12 +7,21 @@ consumer-supplied JSON specification.
 
 ## Components
 
-- `root.zig`: library API (`parse`, `function`, `singleReturn`, `initializer`,
-  `skeleton`, `spelling`, `number`, `binary`, `predicate`, `arithmetic`,
-  `emitGuards`, `emitNumbers`, `unaryArgument`).
+- `root.zig`: library API (`parse`, `function`, `singleReturn`, `findBinding`,
+  `checkedBinding`, `spelling`, `number`, `binary`, `predicate`, `arithmetic`,
+  `Accounting`, `verifyAccounted`, `accountSingleReturnArith`,
+  `accountDispatchCeilMul`, `checkCeilDiv`, `emitGuards`, `emitNumbers`,
+  `unaryArgument`).
 - `extract.zig`: generic JSON-spec-driven CLI extractor
   (`extract <spec.json> <out_dir> <unit=path>...` and
   `extract --export-fn <source.zig> <fn_name> <out_file>`).
+- Extracted declarations use whole-unit node accounting: every AST node in the
+  targeted declaration is consumed by a model rule, otherwise extraction fails
+  closed with `error.UnverifiedNode` and prints `unverified(<node-tag>, <line>)`
+  on stderr. Guard extraction models braced and unbraced `if` returns and both
+  branches, including `!` predicates; `dispatch_ceil_mul` verifies the callee
+  body implements ceiling division; `numbers` and `dispatch` bindings must be
+  immutable `const` values with no assignment in scope.
 - `inspect.zig`: generic AST inspector for C-ABI function signatures
   (`--abi-fns`), string-array constants (`--string-list`), and transitive
   intra-file call-site attribution across `test` and `fn` declarations (`--calls`).

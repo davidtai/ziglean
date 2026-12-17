@@ -19,7 +19,6 @@ const Step = struct {
     callee: S = "",
     arg: S = "w",
     args: S = "",
-    skeleton: S = "",
     specs: []const S = &.{},
     site_names: []const S = &.{},
     atoms: []const Pair = &.{},
@@ -44,7 +43,6 @@ var sites: std.Io.Writer.Allocating = undefined;
 var spans: std.Io.Writer.Allocating = undefined;
 var current_unit: *const Unit = undefined;
 var current_atoms: []const Pair = &.{};
-var current_chains: []const UnaryChain = &.{};
 
 fn fmt(comptime f: S, args: anytype) S {
     return std.fmt.allocPrint(mem, f, args) catch @panic("allocation");
@@ -77,66 +75,55 @@ fn guardAtom(n: Id) error{UnknownGuardAtom}!S {
     for (current_atoms) |p| if (eq(atom, p.from)) return p.to;
     return error.UnknownGuardAtom;
 }
-fn matchChain(n: Id, callees: []const S) ?Id {
-    var cur = n;
-    for (callees) |callee| cur = ziglean.unaryArgument(mem, &current_unit.tree, cur, callee) catch return null;
-    return cur;
+fn toLeaves(items: []const Pair) ![]ziglean.Leaf {
+    const out = try mem.alloc(ziglean.Leaf, items.len);
+    for (items, 0..) |p, i| out[i] = .{ .from = p.from, .to = p.to };
+    return out;
 }
-fn arithAtom(n: Id) anyerror!S {
-    if (current_unit.tree.nodeTag(n) == .identifier) {
-        const name = spelling(n);
-        for (current_atoms) |p| if (eq(name, p.from)) return p.to;
-        return error.UnknownLeaf;
-    }
-    for (current_chains) |chain| {
-        if (chain.callees.len == 0) continue;
-        if (matchChain(n, chain.callees)) |inner_node| {
-            const inner = try ziglean.arithmetic(mem, &current_unit.tree, inner_node, arithAtom);
-            return if (chain.field.len == 0) inner else fmt("(op.{s} {s})", .{ chain.field, inner });
-        }
-    }
-    return error.UnsupportedAtom;
+fn toChains(items: []const UnaryChain) ![]ziglean.Chain {
+    const out = try mem.alloc(ziglean.Chain, items.len);
+    for (items, 0..) |c, i| out[i] = .{ .callees = c.callees, .field = c.field };
+    return out;
 }
-fn runGuards(out_dir: S, step: Step) !void {
+fn runGuards(out_dir: S, failure: *ziglean.Failure, step: Step) !void {
     const scope = try findFunction(step.function);
     const conditions = try mem.alloc(Id, step.specs.len);
     var out = std.Io.Writer.Allocating.init(mem);
     try out.writer.writeAll(step.header);
     current_atoms = step.atoms;
-    try ziglean.emitGuards(mem, &current_unit.tree, scope, &out.writer, step.specs, conditions, guardAtom);
+    try ziglean.emitGuards(mem, &current_unit.tree, scope, failure, &out.writer, step.specs, conditions, guardAtom);
     if (step.site_names.len != conditions.len) return error.SiteNameCount;
     for (conditions, step.site_names) |cond, name| recordSite(cond, name);
-    const actual = try ziglean.skeleton(mem, &current_unit.tree, scope, conditions);
-    if (!eq(actual, step.skeleton)) fail("unreviewed skeleton for {s}: {s}", .{ step.function, actual });
     try out.writer.writeAll(step.footer);
     try save(fmt("{s}/{s}", .{ out_dir, step.output }), out.written());
 }
-fn runDispatchCeilMul(out: *std.Io.Writer, step: Step) !void {
-    const decl = try ziglean.initializer(&current_unit.tree, try findFunction(step.function), step.binding);
-    const branch = current_unit.tree.fullIf(decl) orelse return error.MissingDispatchBranch;
-    recordSite(decl, step.name);
-    const cond = try ziglean.binary(&current_unit.tree, branch.ast.cond_expr, "<=");
-    const mul = try ziglean.binary(&current_unit.tree, branch.ast.then_expr, "*");
-    var buf: [1]Id = undefined;
-    const call = current_unit.tree.fullCall(&buf, mul[0]) orelse return error.ExpectedCallee;
-    if (!eq(spelling(cond[0]), step.param) or !eq(spelling(call.ast.fn_expr), step.callee) or call.ast.params.len != 2 or !eq(spelling(call.ast.params[0]), step.param)) return error.UnsupportedDispatch;
-    const divisor = try ziglean.number(&current_unit.tree, call.ast.params[1]);
-    if (divisor == 0) return error.ZeroDivisor;
-    const fallback = try ziglean.number(&current_unit.tree, branch.ast.else_expr.unwrap() orelse return error.MissingFallback);
+fn runDispatchCeilMul(out: *std.Io.Writer, failure: *ziglean.Failure, step: Step) !void {
+    const scope = try findFunction(step.function);
+    var acc = try ziglean.Accounting.init(mem, &current_unit.tree);
+    const d = try ziglean.accountDispatchCeilMul(mem, &current_unit.tree, &acc, failure, scope, step.binding, step.param, step.callee);
+    const site = (try ziglean.findBinding(&current_unit.tree, scope, step.binding)).init;
+    recordSite(site, step.name);
     try out.print("def {s} ({s} : Nat) := if {s} ≤ {d} then ({s} + {d}) / {d} * {d} else {d}\n", .{
-        step.name, step.arg, step.arg, try ziglean.number(&current_unit.tree, cond[1]), step.arg, divisor - 1, divisor, try ziglean.number(&current_unit.tree, mul[1]), fallback,
+        step.name, step.arg, step.arg, d.limit, step.arg, d.divisor - 1, d.divisor, d.factor, d.fallback,
     });
 }
-fn runSingleReturnArith(out: *std.Io.Writer, step: Step) !void {
+fn runSingleReturnArith(out: *std.Io.Writer, failure: *ziglean.Failure, step: Step) !void {
     const decl = try findFunction(step.function);
     const value = try ziglean.singleReturn(&current_unit.tree, step.function);
-    const shape = try ziglean.skeleton(mem, &current_unit.tree, decl, &.{value});
-    if (!eq(shape, step.skeleton)) return error.UnexpectedSignature;
     recordSite(value, step.name);
-    current_atoms = step.leaves;
-    current_chains = step.unary_chains;
-    const term = try ziglean.arithmetic(mem, &current_unit.tree, value, arithAtom);
+    var acc = try ziglean.Accounting.init(mem, &current_unit.tree);
+    const leaves = try toLeaves(step.leaves);
+    const chains = try toChains(step.unary_chains);
+    const term = try ziglean.accountSingleReturnArith(mem, &current_unit.tree, &acc, failure, decl, leaves, chains);
     try out.print("def {s} (op : Arithmetic α) ({s} : α) := {s}\n", .{ step.name, step.args, term });
+}
+fn runNumbers(out: *std.Io.Writer, failure: *ziglean.Failure, step: Step) !void {
+    const scope = try findFunction(step.function);
+    var acc = try ziglean.Accounting.init(mem, &current_unit.tree);
+    const b = try ziglean.checkedBinding(&current_unit.tree, scope, step.binding, failure);
+    recordSite(b.init, step.name);
+    try ziglean.emitNumbers(&current_unit.tree, &acc, failure, b, out, step.name);
+    try ziglean.verifyAccounted(failure, &current_unit.tree, &acc, b.node);
 }
 fn exportFn(source_path: S, fn_name: S, out_path: S) !void {
     const tree = try ziglean.parse(mem, try mem.dupeSentinel(u8, try read(source_path), 0));
@@ -167,19 +154,24 @@ pub fn main(init: std.process.Init) !void {
     var lean = std.Io.Writer.Allocating.init(mem);
     for (spec.steps) |step| {
         current_unit = units.getPtr(step.unit) orelse return error.UnknownUnit;
-        if (eq(step.kind, "guards")) {
-            try runGuards(out_dir, step);
-        } else if (eq(step.kind, "dispatch_ceil_mul")) {
-            try runDispatchCeilMul(&lean.writer, step);
-        } else if (eq(step.kind, "numbers")) {
-            const init_node = try ziglean.initializer(&current_unit.tree, try findFunction(step.function), step.binding);
-            recordSite(init_node, step.name);
-            try ziglean.emitNumbers(&current_unit.tree, init_node, &lean.writer, step.name);
-        } else if (eq(step.kind, "span")) {
+        var failure: ziglean.Failure = .{};
+        const result = if (eq(step.kind, "guards"))
+            runGuards(out_dir, &failure, step)
+        else if (eq(step.kind, "dispatch_ceil_mul"))
+            runDispatchCeilMul(&lean.writer, &failure, step)
+        else if (eq(step.kind, "numbers"))
+            runNumbers(&lean.writer, &failure, step)
+        else if (eq(step.kind, "span")) blk: {
             _ = try findFunction(step.function);
-        } else if (eq(step.kind, "single_return_arith")) {
-            try runSingleReturnArith(&lean.writer, step);
-        } else return error.UnknownStepKind;
+            break :blk {};
+        } else if (eq(step.kind, "single_return_arith"))
+            runSingleReturnArith(&lean.writer, &failure, step)
+        else
+            error.UnknownStepKind;
+        result catch |err| {
+            if (failure.tag.len != 0) std.debug.print("unverified({s}, {d})\n", .{ failure.tag, failure.line });
+            return err;
+        };
     }
     if (spec.lean_output.len != 0) try save(fmt("{s}/{s}", .{ out_dir, spec.lean_output }), lean.written());
     if (spec.sites_output) |name| try save(fmt("{s}/{s}", .{ out_dir, name }), sites.written());
