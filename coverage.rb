@@ -205,6 +205,104 @@ Dir.mktmpdir do |d|
       trow = crows.find { |r| r['kind'] == 'test' }
       abort 'transitive test calls' unless trow && trow['calls'] == ['demo_add', 'demo_free']
       check.call(['--string-list', abi_src, 'missing'], false)
+      calls_src = "#{d}/calls.zig"
+      File.write(calls_src, <<~'ZIG')
+        const pkg = @import("pkg");
+        const op_alias = pkg.api.demo_new_op;
+        const field_alias = @field(pkg.api, "demo_field");
+        const ptr_alias = &pkg.api.demo_ptr;
+        const direct_top = pkg.api.demo_top();
+        const alias_top = op_alias();
+        const ptr_param: ?*anyopaque = null;
+        const direct_ptr = demo_c_fn;
+        const direct_name = demo_c_sym;
+        const Nested = struct {
+            const nested_top = pkg.api.demo_nested();
+        };
+        comptime {
+            pkg.api.demo_comptime();
+        }
+        fn helper() void {}
+        fn use(x: u32, cb: ?*const fn () void, arr: []const *const fn () void) void {
+            const op = pkg.api.demo_new_op;
+            op();
+            var vop = pkg.api.demo_new_op;
+            vop = pkg.api.demo_other;
+            vop();
+            const amb = if (x == 0) pkg.api.demo_a else pkg.api.demo_b;
+            amb();
+            @field(pkg.api, "demo_new_op")();
+            @field(pkg.api, dynamic())();
+            @call(.auto, pkg.api.demo_new_op, .{ x });
+            @call(.auto, op, .{ x });
+            @call(.auto, cb, .{ x });
+            @call(.auto, @field(pkg.api, "demo_fn"), .{ x });
+            @call(.auto, @field(pkg.api, dyn()), .{ x });
+            @call(.auto, helper, .{});
+            @call(.auto, unknown, .{});
+            cb();
+            arr[0]();
+            pkg.api.demo_plain();
+            demo_direct();
+            demo_fieldless();
+            helper();
+            const fp = pkg.api.demo_val;
+            _ = fp;
+            const pt = &pkg.api.demo_val2;
+            _ = pt;
+            _ = pkg.api.demo_x[0];
+            _ = .{ .a = x, .b = x };
+            const from_param = x;
+            _ = from_param;
+            _ = x;
+        }
+        extern fn demo_c_fn() void;
+        extern fn demo_fieldless() void;
+        fn uses(deep: bool) void {
+            for (0..2) |i| {
+                _ = i;
+                if (deep) {
+                    demo_direct();
+                } else {
+                    helper();
+                }
+            }
+            const fa = field_alias;
+            fa();
+            _ = direct_ptr;
+            _ = direct_name;
+            const str = "demo_str";
+            _ = str;
+        }
+      ZIG
+      out, = check.call(['--calls', '--prefix', 'demo_', calls_src], true)
+      jrows = out.lines.map { |l| JSON.parse(l) }
+      by_name = jrows.to_h { |r| [[r['kind'], r['name']], r] }
+      abort "missing init op_alias #{by_name.keys.inspect}" unless by_name[['init', 'op_alias']] && by_name[['init', 'op_alias']]['calls'] == ['demo_new_op']
+      abort 'missing init field_alias' unless by_name[['init', 'field_alias']] && by_name[['init', 'field_alias']]['calls'] == ['demo_field']
+      abort 'missing init ptr_alias' unless by_name[['init', 'ptr_alias']] && by_name[['init', 'ptr_alias']]['calls'] == ['demo_ptr']
+      abort 'missing init direct_top' unless by_name[['init', 'direct_top']] && by_name[['init', 'direct_top']]['calls'] == ['demo_top']
+      abort 'missing init alias_top' unless by_name[['init', 'alias_top']] && by_name[['init', 'alias_top']]['calls'] == ['demo_new_op']
+      abort 'missing init nested_top' unless by_name[['init', 'nested_top']] && by_name[['init', 'nested_top']]['calls'] == ['demo_nested']
+      abort 'missing init direct_ptr' unless by_name[['init', 'direct_ptr']] && by_name[['init', 'direct_ptr']]['calls'] == ['demo_c_fn']
+      abort 'missing init direct_name' unless by_name[['init', 'direct_name']] && by_name[['init', 'direct_name']]['calls'] == ['demo_c_sym']
+      abort 'missing init comptime' unless by_name[['init', '<comptime>']] && by_name[['init', '<comptime>']]['calls'] == ['demo_comptime']
+      urow = by_name[['fn', 'use']]
+      abort 'missing use row' unless urow
+      abort "use calls #{urow['calls'].inspect}" unless %w[demo_a demo_b demo_fn demo_new_op demo_other demo_plain demo_val demo_val2 demo_x].all? { |s| urow['calls'].include?(s) }
+      abort 'missing demo_direct in use' unless urow['calls'].include?('demo_direct')
+      abort "missing unresolved alias #{urow['unresolved'].inspect}" unless urow['unresolved'].any? { |u| u['kind'] == 'unresolved_alias' && u['expr'] == 'vop' }
+      abort 'missing indirect call' unless urow['unresolved'].any? { |u| u['kind'] == 'indirect_call' && u['expr'] == 'arr[0]' }
+      abort 'missing dynamic field' unless urow['unresolved'].any? { |u| u['kind'] == 'dynamic_field' && u['expr'].include?('dynamic()') }
+      abort 'missing builtin call' unless urow['unresolved'].any? { |u| u['kind'] == 'builtin_call' && u['expr'] == 'cb' }
+      abort 'missing unknown call' unless urow['unresolved'].any? { |u| u['kind'] == 'builtin_call' && u['expr'] == 'unknown' }
+      abort 'missing param indirect call' unless urow['unresolved'].any? { |u| u['kind'] == 'indirect_call' && u['expr'] == 'cb' }
+      abort 'missing ambiguous alias' unless urow['unresolved'].any? { |u| u['kind'] == 'indirect_call' && u['expr'] == 'amb' }
+      srow = by_name[['fn', 'uses']]
+      abort 'missing uses row' unless srow
+      abort 'missing uses direct call' unless srow['calls'].include?('demo_direct')
+      abort 'missing uses field alias' unless srow['calls'].include?('demo_field')
+      abort 'empty record emitted' if jrows.any? { |r| r['calls'].empty? && r['unresolved'].empty? }
     else
       file = "#{d}/fixture.zig"
       File.write(file, 'const x = a and b;')
