@@ -1,4 +1,5 @@
 # Measure compiler-emitted Zig lines in Debug builds. Requires Zig 0.17.1.
+require 'json'
 require 'tmpdir'
 require 'open3'
 require 'set'
@@ -67,21 +68,119 @@ Dir.mktmpdir do |d|
     end
     if source == 'root.zig'
       check.call([],true)
-    elsif source == 'quicksilver.zig'
-      host = 'fixtures/host.zig'
-      ref = 'fixtures/reference.zig'
-      check.call([host,d,ref],true)
-      abort 'missing ordered cast' unless File.read("#{d}/Host.lean").include?('(op.mul w (op.T (op.mul x inv)))')
-      abort 'missing guard' unless File.read("#{d}/GeneratedAlias.lean").include?('def pair')
-      check.call([host,d,'--zean'],true)
-      abort 'missing export' unless File.read("#{d}/pilot.zig").include?('export fn supportsFullNax')
+    elsif source == 'extract.zig'
+      main_src = "#{d}/main.zig"
+      ref_src = "#{d}/ref.zig"
+      spec_path = "#{d}/spec.json"
+      File.write(main_src, <<~ZIG)
+        fn checkGuard(a: bool, b: bool, c: bool) bool {
+            for (0..4) |i| {
+                _ = i;
+                if (a and b) { return true; }
+                if (a) { if (c) { return true; } }
+            }
+            return false;
+        }
+        fn pickThreads(params: []const u32) u32 {
+            const size = if (params[0] <= 256) ceilDiv(params[0], 32) * 8 else 128;
+            return size;
+        }
+        fn schedule() void {
+            const shifts = [_]u8{ 3, 5, 7 };
+            _ = shifts;
+        }
+        fn tracked() void {}
+        pub fn sampleExport(x: u32) u32 { return x + 1; }
+        fn hiddenExport(x: u32) u32 { return x; }
+      ZIG
+      File.write(ref_src, <<~ZIG)
+        pub fn weighted(w: f32, x: f32, inv: f32) f32 {
+            return w * conv.toF32(conv.toF16(x * inv));
+        }
+      ZIG
+      spec = {
+        lean_output: 'Out.lean',
+        sites_output: 'Out.tsv',
+        spans_output: 'Out.spans',
+        steps: [
+          {
+            kind: 'guards',
+            unit: 'main',
+            function: 'checkGuard',
+            output: 'Guards.lean',
+            header: "namespace Demo\n",
+            footer: "end Demo\n",
+            specs: ['first (a b', 'second (a c'],
+            site_names: ['first', 'second'],
+            atoms: [
+              { from: 'a', to: 'a' },
+              { from: 'b', to: 'b' },
+              { from: 'c', to: 'c' }
+            ],
+            skeleton: 'fncheckGuard(a:bool,b:bool,c:bool)bool{for(0..4)|i|{_=i;if(?){returntrue;}if(a){if(?){returntrue;}}}returnfalse;}'
+          },
+          {
+            kind: 'dispatch_ceil_mul',
+            unit: 'main',
+            function: 'pickThreads',
+            binding: 'size',
+            param: 'params[0]',
+            callee: 'ceilDiv',
+            name: 'threads',
+            arg: 'w'
+          },
+          {
+            kind: 'numbers',
+            unit: 'main',
+            function: 'schedule',
+            binding: 'shifts',
+            name: 'shifts'
+          },
+          {
+            kind: 'span',
+            unit: 'main',
+            function: 'tracked'
+          },
+          {
+            kind: 'single_return_arith',
+            unit: 'ref',
+            function: 'weighted',
+            name: 'scale',
+            args: 'w x inv',
+            skeleton: 'pubfnweighted(w:f32,x:f32,inv:f32)f32{return?;}',
+            leaves: [
+              { from: 'w', to: 'w' },
+              { from: 'x', to: 'x' },
+              { from: 'inv', to: 'inv' }
+            ],
+            unary_chains: [
+              { callees: ['other.cast'], field: 'X' },
+              { callees: ['conv.toF32', 'conv.toF16'], field: 'T' }
+            ]
+          }
+        ]
+      }
+      File.write(spec_path, JSON.generate(spec))
+      check.call([spec_path, d, "main=#{main_src}", "ref=#{ref_src}"], true)
+      out_lean = File.read("#{d}/Out.lean")
+      abort 'missing dispatch' unless out_lean.include?('def threads (w : Nat) := if w ≤ 256 then (w + 31) / 32 * 8 else 128')
+      abort 'missing shifts' unless out_lean.include?('def shifts : List Nat := [3, 5, 7]')
+      abort 'missing scale' unless out_lean.include?('def scale (op : Arithmetic α) (w x inv : α) := (op.mul w (op.T (op.mul x inv)))')
+      abort 'missing guard' unless File.read("#{d}/Guards.lean").include?('def first (a b : Bool) : Bool := (a && b)')
+      check.call(['--export-fn', main_src, 'sampleExport', "#{d}/pilot.zig"], true)
+      abort 'missing export' unless File.read("#{d}/pilot.zig").include?('export fn sampleExport')
+      _, err = check.call(['--export-fn', main_src, 'hiddenExport', "#{d}/pilot.zig"], false)
+      abort 'accepted non-pub export' unless err.include?('expected public function')
       invalid = "#{d}/invalid.zig"
-      File.write(invalid,File.read(host).sub('i + 1..','i + 2..'))
-      _,err = check.call([invalid,d,ref],false)
-      abort 'accepted changed traversal' unless err.include?('unreviewed replay traversal')
-      File.write(invalid,File.read(ref).sub('x * inv','x * other'))
-      _,err = check.call([host,d,invalid],false)
-      abort 'accepted unknown input' unless err.include?('UnknownRmsInput')
+      File.write(invalid, File.read(main_src).sub('0..4', '1..4'))
+      _, err = check.call([spec_path, d, "main=#{invalid}", "ref=#{ref_src}"], false)
+      abort 'accepted changed skeleton' unless err.include?('unreviewed skeleton for checkGuard')
+      File.write(invalid, File.read(ref_src).sub('x * inv', 'x * other'))
+      _, err = check.call([spec_path, d, "main=#{main_src}", "ref=#{invalid}"], false)
+      abort 'accepted unknown leaf' unless err.include?('UnknownLeaf')
+      File.write(invalid, File.read(ref_src).sub('conv.toF32(conv.toF16(x * inv))', 'unknownCall(x * inv)'))
+      _, err = check.call([spec_path, d, "main=#{main_src}", "ref=#{invalid}"], false)
+      abort 'accepted unknown call' unless err.include?('UnsupportedAtom')
     else
       file = "#{d}/fixture.zig"
       File.write(file, 'const x = a and b;')

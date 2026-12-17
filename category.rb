@@ -1,5 +1,7 @@
 # Classify the node tags emitted by inventory.zig. Consumers refine calls.
 module ZigLean
+  EXTENSION = '.zig'
+
   def self.category(kind, _op)
     case kind
     when /^(if|switch)(_|$)/ then 'branch'
@@ -16,5 +18,12 @@ module ZigLean
       nil
     else 'unknown'
     end
+  end
+
+  def self.classify(kind, op, text)
+    group = category(kind, op)
+    return group unless group == 'call'
+    return 'cast' if text.split('(', 2).first.to_s.match?(/Cast$|^@as$|^@truncate$/)
+    group
   end
 end
