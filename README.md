@@ -24,7 +24,11 @@ consumer-supplied JSON specification.
   immutable `const` values with no assignment in scope.
 - `inspect.zig`: generic AST inspector for C-ABI function signatures
   (`--abi-fns`), string-array constants (`--string-list`), and transitive
-  intra-file call-site attribution across `test` and `fn` declarations (`--calls`).
+  intra-file call-site attribution across `test`, `fn`, top-level initializers
+  and `comptime` blocks (`--calls`). `--calls` resolves function aliases,
+  value references, `@field` string literals and `@call` targets, and reports
+  statically unresolved callees (indirect calls, dynamic `@field`, ambiguous
+  aliases) in an `unresolved` array on each JSONL row.
 - `inventory.zig`: emits tab-separated `path`, `start`, `end`, `tag` rows for
   each parsed non-root AST node.
 - `category.rb`: defines `ZigLean::EXTENSION` (`'.zig'`),

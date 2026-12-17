@@ -282,6 +282,103 @@ Dir.mktmpdir do |d|
       trow = crows.find { |r| r['kind'] == 'test' }
       abort 'transitive test calls' unless trow && trow['calls'] == ['demo_add', 'demo_free']
       check.call(['--string-list', abi_src, 'missing'], false)
+      calls_src = "#{d}/calls.zig"
+      File.write(calls_src, <<~'ZIG')
+        const qs = @import("qs");
+        const op_alias = qs.mlx.mlx_new_op;
+        const field_alias = @field(qs.mlx, "mlx_field");
+        const ptr_alias = &qs.mlx.mlx_ptr;
+        const direct_top = qs.mlx.mlx_top();
+        const alias_top = op_alias();
+        const ptr_param: ?*anyopaque = null;
+        const direct_ptr = mlx_c_fn;
+        const direct_name = mlx_c_sym;
+        comptime {
+            qs.mlx.mlx_comptime();
+        }
+        fn helper() void {}
+        fn use(x: u32, cb: ?*const fn () void, arr: []const *const fn () void) void {
+            const op = qs.mlx.mlx_new_op;
+            op();
+            var vop = qs.mlx.mlx_new_op;
+            vop = qs.mlx.mlx_other;
+            vop();
+            const amb = if (x == 0) qs.mlx.mlx_a else qs.mlx.mlx_b;
+            amb();
+            @field(qs.mlx, "mlx_new_op")();
+            @field(qs.mlx, dynamic())();
+            @call(.auto, qs.mlx.mlx_new_op, .{ x });
+            @call(.auto, op, .{ x });
+            @call(.auto, cb, .{ x });
+            @call(.auto, @field(qs.mlx, "mlx_fn"), .{ x });
+            @call(.auto, @field(qs.mlx, dyn()), .{ x });
+            @call(.auto, helper, .{});
+            @call(.auto, unknown, .{});
+            cb();
+            arr[0]();
+            qs.mlx.mlx_plain();
+            mlx_direct();
+            mlx_fieldless();
+            helper();
+            const fp = qs.mlx.mlx_val;
+            _ = fp;
+            const pt = &qs.mlx.mlx_val2;
+            _ = pt;
+            _ = qs.mlx.mlx_x[0];
+            _ = .{ .a = x, .b = x };
+            const from_param = x;
+            _ = from_param;
+            _ = x;
+        }
+        extern fn mlx_c_fn() void;
+        extern fn mlx_fieldless() void;
+        fn uses(deep: bool) void {
+            for (0..2) |i| {
+                _ = i;
+                if (deep) {
+                    mlx_direct();
+                } else {
+                    helper();
+                }
+            }
+            const fa = field_alias;
+            fa();
+            _ = direct_ptr;
+            _ = direct_name;
+            const str = "mlx_str";
+            _ = str;
+            _ = x;
+        }
+      ZIG
+      out, = check.call(['--calls', '--prefix', 'mlx_', calls_src], true)
+      jrows = out.lines.map { |l| JSON.parse(l) }
+      by_name = jrows.to_h { |r| [[r['kind'], r['name']], r] }
+      abort "missing init op_alias #{by_name.keys.inspect}" unless by_name[['init', 'op_alias']] && by_name[['init', 'op_alias']]['calls'] == ['mlx_new_op']
+      abort 'missing init field_alias' unless by_name[['init', 'field_alias']] && by_name[['init', 'field_alias']]['calls'] == ['mlx_field']
+      abort 'missing init ptr_alias' unless by_name[['init', 'ptr_alias']] && by_name[['init', 'ptr_alias']]['calls'] == ['mlx_ptr']
+      abort 'missing init direct_top' unless by_name[['init', 'direct_top']] && by_name[['init', 'direct_top']]['calls'] == ['mlx_top']
+      abort 'missing init alias_top' unless by_name[['init', 'alias_top']] && by_name[['init', 'alias_top']]['calls'] == ['mlx_new_op']
+      abort 'missing init direct_ptr' unless by_name[['init', 'direct_ptr']] && by_name[['init', 'direct_ptr']]['calls'] == ['mlx_c_fn']
+      abort 'missing init direct_name' unless by_name[['init', 'direct_name']] && by_name[['init', 'direct_name']]['calls'] == ['mlx_c_sym']
+      abort 'missing init comptime' unless by_name[['init', '<comptime>']] && by_name[['init', '<comptime>']]['calls'] == ['mlx_comptime']
+      urow = by_name[['fn', 'use']]
+      abort 'missing use row' unless urow
+      abort "use calls #{urow['calls'].inspect}" unless %w[mlx_a mlx_b mlx_fn mlx_new_op mlx_other mlx_plain mlx_val mlx_val2 mlx_x].all? { |s| urow['calls'].include?(s) }
+      abort 'missing mlx_direct in use' unless urow['calls'].include?('mlx_direct')
+      kinds = urow['unresolved'].map { |u| u['kind'] }
+      abort "missing unresolved alias #{urow['unresolved'].inspect}" unless urow['unresolved'].any? { |u| u['kind'] == 'unresolved_alias' && u['expr'] == 'vop' }
+      abort 'missing indirect call' unless urow['unresolved'].any? { |u| u['kind'] == 'indirect_call' && u['expr'] == 'arr[0]' }
+      abort 'missing dynamic field' unless urow['unresolved'].any? { |u| u['kind'] == 'dynamic_field' && u['expr'].include?('dynamic()') }
+      abort 'missing builtin call' unless urow['unresolved'].any? { |u| u['kind'] == 'builtin_call' && u['expr'] == 'cb' }
+      abort 'missing unknown call' unless urow['unresolved'].any? { |u| u['kind'] == 'builtin_call' && u['expr'] == 'unknown' }
+      abort 'missing param indirect call' unless urow['unresolved'].any? { |u| u['kind'] == 'indirect_call' && u['expr'] == 'cb' }
+      abort 'missing ambiguous alias' unless urow['unresolved'].any? { |u| u['kind'] == 'indirect_call' && u['expr'] == 'amb' }
+      srow = by_name[['fn', 'uses']]
+      abort 'missing uses row' unless srow
+      abort 'missing uses direct call' unless srow['calls'].include?('mlx_direct')
+      abort 'missing uses field alias' unless srow['calls'].include?('mlx_field')
+      unmatched = jrows.any? { |r| r['calls'].empty? && r['unresolved'].empty? }
+      abort 'empty record emitted' if unmatched
     else
       file = "#{d}/fixture.zig"
       File.write(file, 'const x = a and b;')
