@@ -13,6 +13,9 @@ consumer-supplied JSON specification.
 - `extract.zig`: generic JSON-spec-driven CLI extractor
   (`extract <spec.json> <out_dir> <unit=path>...` and
   `extract --export-fn <source.zig> <fn_name> <out_file>`).
+- `inspect.zig`: generic AST inspector for C-ABI function signatures
+  (`--abi-fns`), string-array constants (`--string-list`), and transitive
+  intra-file call-site attribution across `test` and `fn` declarations (`--calls`).
 - `inventory.zig`: emits tab-separated `path`, `start`, `end`, `tag` rows for
   each parsed non-root AST node.
 - `category.rb`: defines `ZigLean::EXTENSION` (`'.zig'`),
