@@ -451,6 +451,60 @@ fn scanRange(
     }
 }
 
+fn nestedFnAndTestDecls(a: std.mem.Allocator, tree: *const Ast, scope: Id) ![]Id {
+    var list: std.ArrayList(Id) = .empty;
+    for (1..tree.nodes.len) |i| {
+        const n = ziglean.index(i);
+        if (n == scope) continue;
+        const tag = tree.nodeTag(n);
+        if ((tag == .fn_decl or tag == .test_decl) and ziglean.inside(tree, n, scope)) try list.append(a, n);
+    }
+    return list.items;
+}
+
+fn scanContainerMembers(
+    a: std.mem.Allocator,
+    tree: *const Ast,
+    members: []const Id,
+    bindings: *const BindingMap,
+    fn_names: *const std.StringHashMapUnmanaged(void),
+    prefix: S,
+    decls: *std.ArrayList(DeclCalls),
+) !void {
+    for (members) |rd| {
+        const tag = tree.nodeTag(rd);
+        if (tag == .fn_decl or tag == .test_decl) continue;
+        var cbuf: [2]Id = undefined;
+        const container_node: ?Id = if (tree.fullContainerDecl(&cbuf, rd) != null)
+            rd
+        else if (tree.fullVarDecl(rd)) |v| blk: {
+            const init = v.ast.init_node.unwrap() orelse break :blk null;
+            const stripped = stripGrouped(tree, init);
+            break :blk if (tree.fullContainerDecl(&cbuf, stripped) != null) stripped else null;
+        } else null;
+        if (isVarDeclTag(tag)) {
+            if (varDeclName(tree, rd)) |name| {
+                var dc: DeclCalls = .{ .kind = "init", .name = name };
+                var excluded: std.ArrayList(Id) = .empty;
+                try excluded.appendSlice(a, try nestedFnAndTestDecls(a, tree, rd));
+                if (container_node) |cn| try excluded.append(a, cn);
+                try scanRange(a, tree, rd, excluded.items, bindings, fn_names, prefix, &dc);
+                if (dc.direct.items.len > 0 or dc.unresolved.items.len > 0) try decls.append(a, dc);
+            }
+        } else if (tag == .@"comptime") {
+            var dc: DeclCalls = .{ .kind = "init", .name = "<comptime>" };
+            const excluded = try nestedFnAndTestDecls(a, tree, rd);
+            try scanRange(a, tree, rd, excluded, bindings, fn_names, prefix, &dc);
+            if (dc.direct.items.len > 0 or dc.unresolved.items.len > 0) try decls.append(a, dc);
+        }
+        if (container_node) |cn| {
+            var cbuf2: [2]Id = undefined;
+            const container = tree.fullContainerDecl(&cbuf2, cn) orelse continue;
+            try scanContainerMembers(a, tree, container.ast.members, bindings, fn_names, prefix, decls);
+        }
+    }
+}
+
 fn emitCalls(io: std.Io, a: std.mem.Allocator, out: *std.Io.Writer, prefix: S, paths: []const S) !void {
     for (paths) |path| {
         const tree = try ziglean.parse(a, try readZ(io, a, path));
@@ -466,20 +520,8 @@ fn emitCalls(io: std.Io, a: std.mem.Allocator, out: *std.Io.Writer, prefix: S, p
             try fn_names.put(a, tree.tokenSlice(proto.name_token orelse continue), {});
         }
 
-        // Top-level initializers and comptime blocks.
-        for (tree.rootDecls()) |rd| {
-            const tag = tree.nodeTag(rd);
-            if (isVarDeclTag(tag)) {
-                const name = varDeclName(&tree, rd) orelse continue;
-                var dc: DeclCalls = .{ .kind = "init", .name = name };
-                try scanRange(a, &tree, rd, &.{}, &top_bindings, &fn_names, prefix, &dc);
-                if (dc.direct.items.len > 0 or dc.unresolved.items.len > 0) try decls.append(a, dc);
-            } else if (tag == .@"comptime") {
-                var dc: DeclCalls = .{ .kind = "init", .name = "<comptime>" };
-                try scanRange(a, &tree, rd, &.{}, &top_bindings, &fn_names, prefix, &dc);
-                if (dc.direct.items.len > 0 or dc.unresolved.items.len > 0) try decls.append(a, dc);
-            }
-        }
+        // Top-level initializers, comptime blocks, and container-level initializers.
+        try scanContainerMembers(a, &tree, tree.rootDecls(), &top_bindings, &fn_names, prefix, &decls);
 
         for (1..tree.nodes.len) |i| {
             const n = ziglean.index(i);

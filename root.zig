@@ -262,7 +262,7 @@ pub fn arithmetic(allocator: std.mem.Allocator, tree: *const std.zig.Ast, n: std
 }
 
 pub const Leaf = struct { from: S, to: S };
-pub const Chain = struct { callees: []const S, field: S = "" };
+pub const Chain = struct { callees: []const S, field: S };
 
 fn markChain(acc: *Accounting, tree: *const Ast, start: Id, callees: []const S) Id {
     var cur = start;
@@ -331,7 +331,7 @@ pub fn arithmeticAccounted(
         if (!matched) continue;
         const inner = markChain(acc, tree, n, chain.callees);
         const term = try arithmeticAccounted(a, tree, acc, failure, inner, leaves, chains);
-        return if (chain.field.len == 0) term else std.fmt.allocPrint(a, "(op.{s} {s})", .{ chain.field, term });
+        return std.fmt.allocPrint(a, "(op.{s} {s})", .{ chain.field, term });
     }
     return unverified(failure, tree, n);
 }
@@ -486,6 +486,9 @@ pub fn accountSingleReturnArith(
     chains: []const Chain,
 ) !S {
     if (tree.nodeTag(scope) != .fn_decl) return unverified(failure, tree, scope);
+    for (chains) |chain| {
+        if (chain.field.len == 0) return unverifiedTag(failure, "empty_chain_field", line(tree, scope));
+    }
     const body = try modelFunctionHeader(acc, tree, failure, scope);
     acc.mark(body);
     var buf: [2]Id = undefined;
@@ -697,10 +700,10 @@ fn walkIf(ctx: *GuardCtx, n: Id, path: []const PathCond, payload: ?S, comptime a
     ctx.acc.mark(n);
     try modelExpr(ctx.acc, ctx.tree, ctx.failure, branch.ast.cond_expr);
     const then_path = try pushPath(ctx.a, path, .{ .cond = branch.ast.cond_expr, .negated = false });
-    try walkStmt(ctx, branch.ast.then_expr, then_path, payload, atom);
+    try walkStmt(ctx, branch.ast.then_expr, then_path, payload, false, atom);
     if (else_expr) |e| {
         const else_path = try pushPath(ctx.a, path, .{ .cond = branch.ast.cond_expr, .negated = true });
-        try walkStmt(ctx, e, else_path, payload, atom);
+        try walkStmt(ctx, e, else_path, payload, false, atom);
     }
 }
 
@@ -711,22 +714,27 @@ fn walkFor(ctx: *GuardCtx, n: Id, path: []const PathCond, payload: ?S, comptime 
     ctx.acc.mark(n);
     try modelLoopInput(ctx, f.ast.inputs[0], payload);
     const inner_payload = ctx.tree.tokenSlice(f.payload_token);
-    try walkStmt(ctx, f.ast.then_expr, path, inner_payload, atom);
-    if (f.ast.else_expr.unwrap()) |e| try walkStmt(ctx, e, path, payload, atom);
+    try walkStmt(ctx, f.ast.then_expr, path, inner_payload, false, atom);
+    if (f.ast.else_expr.unwrap()) |e| try walkStmt(ctx, e, path, payload, false, atom);
 }
 
-fn walkStmt(ctx: *GuardCtx, n: Id, path: []const PathCond, payload: ?S, comptime atom: anytype) anyerror!void {
+fn walkStmt(ctx: *GuardCtx, n: Id, path: []const PathCond, payload: ?S, final_stmt: bool, comptime atom: anytype) anyerror!void {
     switch (ctx.tree.nodeTag(n)) {
         .block, .block_two, .block_semicolon, .block_two_semicolon => {
             ctx.acc.mark(n);
             var buf: [2]Id = undefined;
             const stmts = ctx.tree.blockStatements(&buf, n) orelse return unverified(ctx.failure, ctx.tree, n);
-            for (stmts) |st| try walkStmt(ctx, st, path, payload, atom);
+            for (stmts, 0..) |st, idx| {
+                const last = final_stmt and idx == stmts.len - 1;
+                if (!last and ctx.tree.nodeTag(st) == .@"return") return unverified(ctx.failure, ctx.tree, st);
+                try walkStmt(ctx, st, path, payload, last, atom);
+            }
         },
         .simple_var_decl, .local_var_decl, .global_var_decl, .aligned_var_decl => try walkLocalDecl(ctx, n),
         .if_simple, .@"if" => try walkIf(ctx, n, path, payload, atom),
         .for_simple, .@"for" => try walkFor(ctx, n, path, payload, atom),
         .@"return" => {
+            if (!final_stmt or path.len != 0) return unverified(ctx.failure, ctx.tree, n);
             const v = ctx.tree.nodeData(n).opt_node.unwrap() orelse return unverified(ctx.failure, ctx.tree, n);
             if (!isNamed(ctx.tree, v, "false")) return unverified(ctx.failure, ctx.tree, n);
             ctx.acc.mark(n);
@@ -744,7 +752,7 @@ pub fn emitGuards(a: Allocator, tree: *const Ast, scope: Id, failure: ?*Failure,
     var ctx = GuardCtx{ .a = a, .tree = tree, .acc = &acc, .failure = failure, .out = out, .specs = specs, .conditions = conditions, .count = &count };
     if (tree.nodeTag(scope) != .fn_decl) return unverified(failure, tree, scope);
     const body = try modelFunctionHeader(&acc, tree, failure, scope);
-    try walkStmt(&ctx, body, &.{}, null, atom);
+    try walkStmt(&ctx, body, &.{}, null, true, atom);
     if (count != specs.len) return error.GuardCount;
     try verifyAccounted(failure, tree, &acc, scope);
 }

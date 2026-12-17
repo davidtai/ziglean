@@ -161,11 +161,6 @@ Dir.mktmpdir do |d|
             name: 'shifts'
           },
           {
-            kind: 'span',
-            unit: 'main',
-            function: 'tracked'
-          },
-          {
             kind: 'single_return_arith',
             unit: 'ref',
             function: 'weighted',
@@ -258,6 +253,24 @@ Dir.mktmpdir do |d|
       File.write(invalid, File.read(ref_src).sub('conv.toF32(conv.toF16(x * inv))', 'unknownCall(x * inv)'))
       _, err = check.call([spec_path, d, "main=#{main_src}", "ref=#{invalid}"], false)
       abort 'accepted unknown call' unless err.include?('unverified(call_one, ')
+
+      # VL-C1 soundness: span-only steps are deleted and empty chain fields fail closed.
+      span_spec = spec.merge(steps: [{ kind: 'span', unit: 'main', function: 'tracked' }])
+      File.write("#{d}/span.json", JSON.generate(span_spec))
+      _, err = check.call(["#{d}/span.json", d, "main=#{main_src}", "ref=#{ref_src}"], false)
+      abort 'accepted span-only step' unless err.include?('UnknownStepKind')
+      empty_field_spec = spec.merge(steps: [{
+        kind: 'single_return_arith',
+        unit: 'ref',
+        function: 'weighted',
+        name: 'scale',
+        args: 'w x inv',
+        leaves: [{ from: 'w', to: 'w' }, { from: 'x', to: 'x' }, { from: 'inv', to: 'inv' }],
+        unary_chains: [{ callees: ['conv.toF32'], field: '' }]
+      }])
+      File.write("#{d}/empty_field.json", JSON.generate(empty_field_spec))
+      _, err = check.call(["#{d}/empty_field.json", d, "main=#{main_src}", "ref=#{ref_src}"], false)
+      abort 'accepted empty chain field' unless err.include?('unverified(empty_chain_field, ')
     elsif source == 'inspect.zig'
       abi_src = "#{d}/abi.zig"
       File.write(abi_src, <<~'ZIG')
@@ -349,6 +362,27 @@ Dir.mktmpdir do |d|
             _ = str;
             _ = x;
         }
+        pub const Container = struct {
+            const inner_top = qs.mlx.mlx_inner_top();
+            var inner_mut = mlx_inner_mut;
+            fn innerFn() void {
+                qs.mlx.mlx_inner_fn();
+            }
+            test "inner test" {
+                qs.mlx.mlx_inner_test();
+            }
+        };
+        pub const Named = enum {
+            a,
+            b,
+            fn f() void {
+                qs.mlx.mlx_named_fn();
+            }
+        };
+        pub const Alias = union {
+            a: u32,
+            const aliased = qs.mlx.mlx_alias();
+        };
       ZIG
       out, = check.call(['--calls', '--prefix', 'mlx_', calls_src], true)
       jrows = out.lines.map { |l| JSON.parse(l) }
@@ -377,6 +411,9 @@ Dir.mktmpdir do |d|
       abort 'missing uses row' unless srow
       abort 'missing uses direct call' unless srow['calls'].include?('mlx_direct')
       abort 'missing uses field alias' unless srow['calls'].include?('mlx_field')
+      abort 'missing container inner_top' unless by_name[['init', 'inner_top']] && by_name[['init', 'inner_top']]['calls'] == ['mlx_inner_top']
+      abort 'missing container inner_mut' unless by_name[['init', 'inner_mut']] && by_name[['init', 'inner_mut']]['calls'] == ['mlx_inner_mut']
+      abort 'missing container verbatim aliased' unless by_name[['init', 'aliased']] && by_name[['init', 'aliased']]['calls'] == ['mlx_alias']
       unmatched = jrows.any? { |r| r['calls'].empty? && r['unresolved'].empty? }
       abort 'empty record emitted' if unmatched
     else

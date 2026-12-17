@@ -155,6 +155,11 @@ test "guards fail closed on unmodeled nodes and wrong counts" {
     // An assignment to a named binding (not `_`) is unmodeled.
     try run(a, "fn f(a: bool) bool { var x = a; x = false; if (x) return true; return false; }", 1, "mutable_binding", error.UnverifiedNode);
     try run(a, "fn f(a: bool) bool { if (a) { return true; } x = false; return false; }", 1, "assign", error.UnverifiedNode);
+    // Early `return false;` (top-level or nested) must not be accepted as a guard-free path.
+    try run(a, "fn f(bypass: bool, guard: bool) bool { if (bypass) return false; if (guard) return true; return false; }", 1, "return", error.UnverifiedNode);
+    try run(a, "fn f(bypass: bool, guard: bool) bool { if (bypass) { return false; } if (guard) return true; return false; }", 1, "return", error.UnverifiedNode);
+    try run(a, "fn f(a: bool, b: bool) bool { if (a) { if (b) return true; return false; } return false; }", 1, "return", error.UnverifiedNode);
+    try run(a, "fn f(a: bool) bool { if (a) return true; return false; return false; }", 1, "return", error.UnverifiedNode);
 }
 
 test "numbers and bindings fail closed" {
@@ -264,11 +269,16 @@ test "arithmetic accounting matches leaves, chains and fails closed" {
         \\fn call() f32 { return conv.toF32(x); }
     );
     const leaves = [_]z.Leaf{ .{ .from = "w", .to = "w" }, .{ .from = "x", .to = "x" }, .{ .from = "inv", .to = "inv" } };
-    const chains = [_]z.Chain{ .{ .callees = &.{ "conv.toF32", "conv.toF16" }, .field = "T" }, .{ .callees = &.{"types.cast"}, .field = "" }, .{ .callees = &.{}, .field = "" } };
+    const chains = [_]z.Chain{ .{ .callees = &.{ "conv.toF32", "conv.toF16" }, .field = "T" }, .{ .callees = &.{"types.cast"}, .field = "C" }, .{ .callees = &.{}, .field = "Z" } };
     var acc = try z.Accounting.init(a, &tree);
     var failure: z.Failure = .{};
     const term = try z.accountSingleReturnArith(a, &tree, &acc, &failure, try z.function(&tree, "calc"), &leaves, &chains);
     try std.testing.expectEqualStrings("(op.div (op.mul (op.add w x) (op.T (op.mul x inv))) w)", term);
+    // A chain with an empty field is rejected fail-closed instead of erasing the unary call.
+    const empty_chain = [_]z.Chain{.{ .callees = &.{"conv.toF32"}, .field = "" }};
+    acc = try z.Accounting.init(a, &tree);
+    try expect(error.UnverifiedNode, z.accountSingleReturnArith(a, &tree, &acc, &failure, try z.function(&tree, "calc"), &leaves, &empty_chain));
+    try std.testing.expectEqualStrings("empty_chain_field", failure.tag);
     try expect(error.UnverifiedNode, z.accountSingleReturnArith(a, &tree, &acc, &failure, try z.function(&tree, "wrap"), &leaves, &chains));
     acc = try z.Accounting.init(a, &tree);
     try expect(error.UnverifiedNode, z.accountSingleReturnArith(a, &tree, &acc, &failure, try z.function(&tree, "unknown"), &leaves, &chains));

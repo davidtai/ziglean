@@ -5,7 +5,7 @@ const Id = Ast.Node.Index;
 const S = []const u8;
 
 const Pair = struct { from: S, to: S };
-const UnaryChain = struct { callees: []const S, field: S = "" };
+const UnaryChain = struct { callees: []const S, field: S };
 const Step = struct {
     kind: S,
     unit: S,
@@ -161,10 +161,7 @@ pub fn main(init: std.process.Init) !void {
             runDispatchCeilMul(&lean.writer, &failure, step)
         else if (eq(step.kind, "numbers"))
             runNumbers(&lean.writer, &failure, step)
-        else if (eq(step.kind, "span")) blk: {
-            _ = try findFunction(step.function);
-            break :blk {};
-        } else if (eq(step.kind, "single_return_arith"))
+        else if (eq(step.kind, "single_return_arith"))
             runSingleReturnArith(&lean.writer, &failure, step)
         else
             error.UnknownStepKind;
